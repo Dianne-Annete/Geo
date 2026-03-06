@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>JKUAT Smart Campus System</title>
+
+    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+
+    <style>
+        body { margin:0; font-family:Arial; }
+        #map { height:100vh; }
+
+        .dashboard {
+            position:absolute;
+            top:80px;
+            left:20px;
+            width:260px;
+            background:white;
+            padding:15px;
+            border-radius:8px;
+            box-shadow:0 4px 12px rgba(0,0,0,0.3);
+            z-index:1000;
+        }
+
+        .form-container {
+            position:absolute;
+            top:80px;
+            right:20px;
+            width:280px;
+            background:white;
+            padding:15px;
+            border-radius:8px;
+            box-shadow:0 4px 12px rgba(0,0,0,0.3);
+            display:none;
+            z-index:1000;
+        }
+
+        .form-container select,
+        .form-container textarea,
+        .form-container button {
+            width:100%;
+            margin-top:8px;
+            padding:6px;
+        }
+
+        .form-container button {
+            border:none;
+            border-radius:4px;
+            cursor:pointer;
+        }
+
+        .submit-btn { background:#007bff; color:white; }
+        .cancel-btn { background:#ccc; }
+
+        .legend {
+            position:absolute;
+            bottom:30px;
+            left:20px;
+            background:white;
+            padding:10px;
+            border-radius:8px;
+            box-shadow:0 4px 12px rgba(0,0,0,0.3);
+            z-index:1000;
+            font-size:13px;
+        }
+
+        .box { width:12px; height:12px; display:inline-block; margin-right:5px; }
+        .low { background:green; }
+        .medium { background:orange; }
+        .high { background:red; }
+    </style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<!-- DASHBOARD -->
+<div class="dashboard">
+    <h3>Campus Issue Statistics</h3>
+    <p><strong>Total:</strong> <span id="totalIssues">0</span></p>
+    <p><strong>Low:</strong> <span id="lowCount">0</span></p>
+    <p><strong>Medium:</strong> <span id="mediumCount">0</span></p>
+    <p><strong>High:</strong> <span id="highCount">0</span></p>
+    <p><strong>Most Affected:</strong> <span id="topBuilding">None</span></p>
+
+    <h4>Filter by Issue Type</h4>
+    <select id="filterType" onchange="filterIssues()">
+        <option value="All">All Issues</option>
+        <option>Water</option>
+        <option>Lighting</option>
+        <option>Security</option>
+        <option>Drainage</option>
+        <option>Fire</option>
+        <option>Network</option>
+        <option>Others</option>
+    </select>
+</div>
+
+<!-- FORM -->
+<div id="reportForm" class="form-container">
+    <h3>Report Campus Issue</h3>
+
+    <select id="issueType">
+        <option value="">Select Issue Type</option>
+        <option>Water</option>
+        <option>Lighting</option>
+        <option>Security</option>
+        <option>Drainage</option>
+        <option>Fire</option>
+        <option>Network</option>
+        <option>Others</option>
+    </select>
+
+    <select id="severity">
+        <option value="">Select Severity</option>
+        <option>Low</option>
+        <option>Medium</option>
+        <option>High</option>
+    </select>
+
+    <textarea id="description" placeholder="Description"></textarea>
+
+    <button class="submit-btn" onclick="submitIssue()">Submit</button>
+    <button class="cancel-btn" onclick="closeForm()">Cancel</button>
+</div>
+
+<!-- LEGEND -->
+<div class="legend">
+    <strong>Severity</strong><br>
+    <div><span class="box low"></span> Low</div>
+    <div><span class="box medium"></span> Medium</div>
+    <div><span class="box high"></span> High</div>
+</div>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.heat/dist/leaflet-heat.js"></script>
+
+<script>
+document.addEventListener("DOMContentLoaded", function() {
+
+    var map = L.map('map').setView([-1.0921, 37.0119], 17);
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution:'&copy; OpenStreetMap'
+    }).addTo(map);
+
+    var issues = [];
+    var markers = [];
+    var clickedLatLng = null;
+    var buildingsLayer;
+
+    fetch("buildings.geojson")
+        .then(res => res.json())
+        .then(data => {
+            buildingsLayer = L.geoJSON(data, {
+                style:{
+                    color:"#0056b3",
+                    weight:2,
+                    fillColor:"#007bff",
+                    fillOpacity:0.25
+                },
+                onEachFeature:function(feature, layer){
+                    var name = feature.properties.name || "JKUAT Building";
+                    layer.bindPopup("<b>Building:</b> "+name);
+                }
+            }).addTo(map);
+        });
+
+    function getBuildingName(latlng){
+        if(!buildingsLayer) return "Unknown";
+        var found="Outside Campus";
+        buildingsLayer.eachLayer(function(layer){
+            if(layer.getBounds().contains(latlng)){
+                found=layer.feature.properties.name || "JKUAT Building";
+            }
+        });
+        return found;
+    }
+
+    var issueStats={ total:0, low:0, medium:0, high:0, buildings:{} };
+
+    var heatLayer = L.heatLayer([], {radius:25, blur:20, maxZoom:18}).addTo(map);
+
+    var greenIcon = new L.Icon({iconUrl:'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-green.png',shadowUrl:'https://unpkg.com/leaflet/dist/images/marker-shadow.png',iconSize:[25,41],iconAnchor:[12,41]});
+    var orangeIcon = new L.Icon({iconUrl:'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-orange.png',shadowUrl:'https://unpkg.com/leaflet/dist/images/marker-shadow.png',iconSize:[25,41],iconAnchor:[12,41]});
+    var redIcon = new L.Icon({iconUrl:'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-red.png',shadowUrl:'https://unpkg.com/leaflet/dist/images/marker-shadow.png',iconSize:[25,41],iconAnchor:[12,41]});
+
+    map.on('click',function(e){
+        clickedLatLng=e.latlng;
+        document.getElementById("reportForm").style.display="block";
+    });
+
+    window.closeForm=function(){
+        document.getElementById("reportForm").style.display="none";
+    }
+
+    window.submitIssue=function(){
+
+        var type=document.getElementById("issueType").value;
+        var severity=document.getElementById("severity").value;
+        var desc=document.getElementById("description").value;
+
+        if(!type || !severity){
+            alert("Please fill required fields");
+            return;
+        }
+
+        var building=getBuildingName(clickedLatLng);
+
+        var weight=1;
+        var icon;
+
+        if(severity==="Low"){ icon=greenIcon; weight=1; issueStats.low++; }
+        else if(severity==="Medium"){ icon=orangeIcon; weight=3; issueStats.medium++; }
+        else{ icon=redIcon; weight=5; issueStats.high++; }
+
+        var issueObject={
+            lat:clickedLatLng.lat,
+            lng:clickedLatLng.lng,
+            type:type,
+            severity:severity,
+            weight:weight,
+            building:building,
+            description:desc
+        };
+
+        issues.push(issueObject);
+
+        var marker=L.marker([issueObject.lat,issueObject.lng],{icon:icon})
+            .bindPopup(
+                "<b>Issue:</b> "+type+
+                "<br><b>Severity:</b> "+severity+
+                "<br><b>Building:</b> "+building+
+                "<br><b>Description:</b> "+desc
+            );
+
+        markers.push(marker);
+
+        issueStats.total++;
+
+        if(!issueStats.buildings[building]){
+            issueStats.buildings[building]=0;
+        }
+        issueStats.buildings[building]++;
+
+        updateDashboard();
+        filterIssues();
+
+        closeForm();
+
+        document.getElementById("issueType").value="";
+        document.getElementById("severity").value="";
+        document.getElementById("description").value="";
+    }
+
+    window.filterIssues=function(){
+
+        var selectedType=document.getElementById("filterType").value;
+
+        markers.forEach(function(marker){
+            map.removeLayer(marker);
+        });
+
+        var filteredHeatData=[];
+
+        issues.forEach(function(issue,index){
+            if(selectedType==="All" || issue.type===selectedType){
+                markers[index].addTo(map);
+                filteredHeatData.push([issue.lat,issue.lng,issue.weight]);
+            }
+        });
+
+        heatLayer.setLatLngs(filteredHeatData);
+    }
+
+    function updateDashboard(){
+        var top="None";
+        var max=0;
+        for(var b in issueStats.buildings){
+            if(issueStats.buildings[b]>max){
+                max=issueStats.buildings[b];
+                top=b;
+            }
+        }
+
+        document.getElementById("totalIssues").innerText=issueStats.total;
+        document.getElementById("lowCount").innerText=issueStats.low;
+        document.getElementById("mediumCount").innerText=issueStats.medium;
+        document.getElementById("highCount").innerText=issueStats.high;
+        document.getElementById("topBuilding").innerText=top;
+    }
+
+});
+</script>
+
+</body>
+</html>
